@@ -1,11 +1,14 @@
 import { useEffect, useState } from "react";
 import {
+  cancelBooking,
   checkInBooking,
   createBooking,
   fetchBookingDetail,
   fetchBookings,
   fetchHealth,
+  fetchMonthlyReport,
   fetchTrainers,
+  markNoShow,
   rescheduleBooking,
 } from "./api/bookingsApi";
 
@@ -20,6 +23,7 @@ const STATUS_LABELS = {
   BOOKED: "Đã đặt",
   CHECKED_IN: "Đã đến tập",
   CANCELLED: "Đã huỷ",
+  NO_SHOW: "Vắng mặt",
 };
 
 const CATEGORY_LABELS = {
@@ -39,6 +43,18 @@ export default function App() {
   const [banner, setBanner] = useState(null);
   const [rescheduleTarget, setRescheduleTarget] = useState(null);
   const [historyData, setHistoryData] = useState(null);
+  const [cancelTarget, setCancelTarget] = useState(null);
+  const [reportMonth, setReportMonth] = useState("2026-12");
+  const [report, setReport] = useState(null);
+
+  async function refreshReport(month = reportMonth) {
+    try {
+      const data = await fetchMonthlyReport(month);
+      setReport(data);
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    }
+  }
 
   async function refreshList(nextFilters = filters) {
     try {
@@ -52,6 +68,7 @@ export default function App() {
 
   useEffect(() => {
     refreshList();
+    refreshReport();
     fetchTrainers()
       .then((data) => setTrainers(data.trainers))
       .catch((err) => setBanner({ type: "err", text: err.message }));
@@ -63,7 +80,7 @@ export default function App() {
       const data = await createBooking({ ...form, trainerId: Number(form.trainerId) });
       setBanner({ type: "ok", text: `Đã đặt buổi #${data.booking.id}` });
       setForm(INITIAL_FORM);
-      await refreshList();
+      await Promise.all([refreshList(), refreshReport()]);
     } catch (err) {
       setBanner({ type: "err", text: err.message });
     }
@@ -79,7 +96,7 @@ export default function App() {
     try {
       await checkInBooking(id);
       setBanner({ type: "ok", text: `Đã check-in buổi #${id}` });
-      await refreshList();
+      await Promise.all([refreshList(), refreshReport()]);
     } catch (err) {
       setBanner({ type: "err", text: err.message });
     }
@@ -107,7 +124,7 @@ export default function App() {
       });
       setRescheduleTarget(null);
       setHistoryData({ booking: data.booking, history: data.history });
-      await refreshList();
+      await Promise.all([refreshList(), refreshReport()]);
     } catch (err) {
       setBanner({ type: "err", text: err.message });
     }
@@ -117,6 +134,35 @@ export default function App() {
     try {
       const data = await fetchBookingDetail(id);
       setHistoryData(data);
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    }
+  }
+
+  async function handleCancelSubmit(event) {
+    event.preventDefault();
+    if (!cancelTarget) return;
+    try {
+      const data = await cancelBooking(cancelTarget.booking.id, cancelTarget.cancelledBy);
+      setBanner({
+        type: "ok",
+        text: `Đã huỷ buổi #${data.booking.id} (${data.booking.cancelledBy}). Phí phạt: ${money(data.booking.cancelFee)}, Hoàn tiền: ${money(data.booking.refundAmount)}`,
+      });
+      setCancelTarget(null);
+      await Promise.all([refreshList(), refreshReport()]);
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    }
+  }
+
+  async function handleNoShow(id) {
+    try {
+      const data = await markNoShow(id);
+      setBanner({
+        type: "ok",
+        text: `Đã đánh dấu vắng mặt buổi #${data.booking.id}. Phí phạt: ${money(data.booking.cancelFee)}`,
+      });
+      await Promise.all([refreshList(), refreshReport()]);
     } catch (err) {
       setBanner({ type: "err", text: err.message });
     }
@@ -194,6 +240,20 @@ export default function App() {
                   {booking.status === "BOOKED" && booking.sessionDate > today && booking.rescheduleCount < 2 && (
                     <button type="button" className="secondary" onClick={() => openReschedule(booking)}>Đổi lịch</button>
                   )}{" "}
+                  {booking.status === "BOOKED" && booking.sessionDate >= today && (
+                    <button
+                      type="button"
+                      className="secondary"
+                      onClick={() => setCancelTarget({ booking, cancelledBy: "MEMBER" })}
+                    >
+                      Huỷ
+                    </button>
+                  )}{" "}
+                  {booking.status === "BOOKED" && booking.sessionDate < today && (
+                    <button type="button" className="secondary" onClick={() => handleNoShow(booking.id)}>
+                      Vắng mặt
+                    </button>
+                  )}{" "}
                   <button type="button" className="secondary" onClick={() => handleViewHistory(booking.id)}>
                     Lịch sử{booking.rescheduleCount > 0 ? ` (${booking.rescheduleCount})` : ""}
                   </button>
@@ -233,6 +293,29 @@ export default function App() {
         </div>
       )}
 
+      {cancelTarget && (
+        <div className="card">
+          <h3>Huỷ buổi #{cancelTarget.booking.id} ({cancelTarget.booking.memberName})</h3>
+          <form className="form-grid" onSubmit={handleCancelSubmit}>
+            <label>
+              Bên huỷ{" "}
+              <select
+                value={cancelTarget.cancelledBy}
+                onChange={(e) => setCancelTarget({ ...cancelTarget, cancelledBy: e.target.value })}
+              >
+                <option value="MEMBER">MEMBER (Học viên huỷ)</option>
+                <option value="GYM">GYM (Phòng tập huỷ)</option>
+              </select>
+            </label>
+            <div />
+            <div>
+              <button type="submit">Xác nhận huỷ</button>{" "}
+              <button type="button" className="secondary" onClick={() => setCancelTarget(null)}>Đóng</button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {historyData && (
         <div className="card">
           <div className="filter-row" style={{ justifyContent: "space-between", alignItems: "center" }}>
@@ -265,6 +348,48 @@ export default function App() {
           )}
         </div>
       )}
+
+      <div className="card">
+        <div className="filter-row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+          <h3 style={{ margin: 0 }}>Báo cáo theo tháng</h3>
+          <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+            <input
+              type="month"
+              value={reportMonth}
+              onChange={(e) => {
+                setReportMonth(e.target.value);
+                refreshReport(e.target.value);
+              }}
+            />
+            <button type="button" onClick={() => refreshReport()}>Xem báo cáo</button>
+          </div>
+        </div>
+        {report && (
+          <table>
+            <thead>
+              <tr>
+                <th>Loại lớp</th><th>Số buổi đã tập</th><th>Số buổi bị huỷ</th><th>Doanh thu</th>
+              </tr>
+            </thead>
+            <tbody>
+              {report.categories.map((row) => (
+                <tr key={row.category}>
+                  <td>{CATEGORY_LABELS[row.category] || row.category}</td>
+                  <td>{row.checkedInCount}</td>
+                  <td>{row.cancelledCount}</td>
+                  <td>{money(row.revenue)}</td>
+                </tr>
+              ))}
+              <tr style={{ fontWeight: "bold", background: "#f8fafc" }}>
+                <td>Tổng cộng</td>
+                <td>{report.totalCheckedIn}</td>
+                <td>{report.totalCancelled}</td>
+                <td>{money(report.totalRevenue)}</td>
+              </tr>
+            </tbody>
+          </table>
+        )}
+      </div>
     </div>
   );
 }
