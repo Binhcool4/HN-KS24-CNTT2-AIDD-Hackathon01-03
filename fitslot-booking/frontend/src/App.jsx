@@ -1,5 +1,13 @@
 import { useEffect, useState } from "react";
-import { checkInBooking, createBooking, fetchBookings, fetchHealth, fetchTrainers } from "./api/bookingsApi";
+import {
+  checkInBooking,
+  createBooking,
+  fetchBookingDetail,
+  fetchBookings,
+  fetchHealth,
+  fetchTrainers,
+  rescheduleBooking,
+} from "./api/bookingsApi";
 
 const INITIAL_FORM = {
   trainerId: "1",
@@ -29,6 +37,8 @@ export default function App() {
   const [form, setForm] = useState(INITIAL_FORM);
   const [filters, setFilters] = useState({ status: "", category: "" });
   const [banner, setBanner] = useState(null);
+  const [rescheduleTarget, setRescheduleTarget] = useState(null);
+  const [historyData, setHistoryData] = useState(null);
 
   async function refreshList(nextFilters = filters) {
     try {
@@ -70,6 +80,43 @@ export default function App() {
       await checkInBooking(id);
       setBanner({ type: "ok", text: `Đã check-in buổi #${id}` });
       await refreshList();
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    }
+  }
+
+  function openReschedule(booking) {
+    setRescheduleTarget({
+      booking,
+      newDate: booking.sessionDate,
+      newStartTime: booking.startTime,
+    });
+  }
+
+  async function handleRescheduleSubmit(event) {
+    event.preventDefault();
+    if (!rescheduleTarget) return;
+    try {
+      const data = await rescheduleBooking(rescheduleTarget.booking.id, {
+        newDate: rescheduleTarget.newDate,
+        newStartTime: rescheduleTarget.newStartTime,
+      });
+      setBanner({
+        type: "ok",
+        text: `Đã đổi lịch buổi #${data.booking.id}. Phí đổi lịch: ${money(data.fee)}`,
+      });
+      setRescheduleTarget(null);
+      setHistoryData({ booking: data.booking, history: data.history });
+      await refreshList();
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    }
+  }
+
+  async function handleViewHistory(id) {
+    try {
+      const data = await fetchBookingDetail(id);
+      setHistoryData(data);
     } catch (err) {
       setBanner({ type: "err", text: err.message });
     }
@@ -143,13 +190,81 @@ export default function App() {
                 <td>
                   {booking.status === "BOOKED" && booking.sessionDate === today && (
                     <button type="button" onClick={() => handleCheckIn(booking.id)}>Check-in</button>
-                  )}
+                  )}{" "}
+                  {booking.status === "BOOKED" && booking.sessionDate > today && booking.rescheduleCount < 2 && (
+                    <button type="button" className="secondary" onClick={() => openReschedule(booking)}>Đổi lịch</button>
+                  )}{" "}
+                  <button type="button" className="secondary" onClick={() => handleViewHistory(booking.id)}>
+                    Lịch sử{booking.rescheduleCount > 0 ? ` (${booking.rescheduleCount})` : ""}
+                  </button>
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+
+      {rescheduleTarget && (
+        <div className="card">
+          <h3>Đổi lịch buổi #{rescheduleTarget.booking.id} ({rescheduleTarget.booking.memberName})</h3>
+          <form className="form-grid" onSubmit={handleRescheduleSubmit}>
+            <label>
+              Ngày mới{" "}
+              <input
+                type="date"
+                value={rescheduleTarget.newDate}
+                onChange={(e) => setRescheduleTarget({ ...rescheduleTarget, newDate: e.target.value })}
+              />
+            </label>
+            <label>
+              Giờ mới{" "}
+              <input
+                type="time"
+                step="1800"
+                value={rescheduleTarget.newStartTime}
+                onChange={(e) => setRescheduleTarget({ ...rescheduleTarget, newStartTime: e.target.value })}
+              />
+            </label>
+            <div>
+              <button type="submit">Xác nhận đổi lịch</button>{" "}
+              <button type="button" className="secondary" onClick={() => setRescheduleTarget(null)}>Đóng</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {historyData && (
+        <div className="card">
+          <div className="filter-row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+            <h3 style={{ margin: 0 }}>
+              Lịch sử đổi lịch buổi #{historyData.booking.id} ({historyData.booking.memberName}) · Tổng phí đổi: {money(historyData.booking.rescheduleFee)}
+            </h3>
+            <button type="button" className="secondary" onClick={() => setHistoryData(null)}>Đóng</button>
+          </div>
+          {historyData.history.length === 0 ? (
+            <p>Buổi tập này chưa có lịch sử đổi lịch.</p>
+          ) : (
+            <table>
+              <thead>
+                <tr>
+                  <th>Lần</th><th>Ngày & giờ cũ</th><th>Ngày & giờ mới</th><th>Phí đổi</th><th>Ngày thực hiện</th>
+                </tr>
+              </thead>
+              <tbody>
+                {historyData.history.map((item, idx) => (
+                  <tr key={item.id}>
+                    <td>{idx + 1}</td>
+                    <td>{item.oldDate} {item.oldStartTime}</td>
+                    <td>{item.newDate} {item.newStartTime}</td>
+                    <td>{money(item.fee)}</td>
+                    <td>{item.createdAt}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
     </div>
   );
 }
